@@ -1,15 +1,15 @@
 import csv
 import sqlite3
 import hashlib
+import os
 import threading
 import tkinter as tk
 from tkinter import ttk, messagebox
 from pathlib import Path
-from io import BytesIO
 from typing import Any
 
 import requests
-from PIL import Image, ImageTk
+from PIL import Image, ImageDraw, ImageFont, ImageTk
 
 
 # ============================================================
@@ -355,6 +355,173 @@ def download_image(url):
         return None
 
 
+def create_missing_pdf(rows, set_name, filename):
+
+    page_width = 827
+    page_height = 1169
+    row_bottom = 1105
+
+    windows_fonts = Path(os.environ.get("WINDIR", "C:\\Windows")) / "Fonts"
+    font_paths = (
+        windows_fonts / "arial.ttf",
+        Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf")
+    )
+    bold_font_paths = (
+        windows_fonts / "arialbd.ttf",
+        Path("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf")
+    )
+
+    def load_font(size, bold=False):
+        candidates = bold_font_paths if bold else font_paths
+
+        for font_path in candidates:
+            if font_path.exists():
+                return ImageFont.truetype(str(font_path), size)
+
+        return ImageFont.load_default()
+
+    title_font = load_font(30, bold=True)
+    name_font = load_font(21, bold=True)
+    detail_font = load_font(16)
+    quantity_font = load_font(20, bold=True)
+    placeholder_font = load_font(14)
+
+    def create_page():
+        page = Image.new("RGB", (page_width, page_height), "white")
+        draw = ImageDraw.Draw(page)
+        draw.text((45, 35), "Fehlende Teile", font=title_font, fill="#222222")
+        draw.text((45, 78), set_name, font=detail_font, fill="#555555")
+        count_text = f"{len(rows)} Positionen"
+        count_width = draw.textbbox((0, 0), count_text, font=detail_font)[2]
+        draw.text(
+            (page_width - 45 - count_width, 78),
+            count_text,
+            font=detail_font,
+            fill="#555555"
+        )
+        draw.line((45, 108, page_width - 45, 108), fill="#cccccc", width=2)
+        return page, draw
+
+    def wrap_name(draw, text, max_width):
+        words = str(text).split()
+        lines = []
+        line = ""
+
+        for word in words or [""]:
+            candidate = f"{line} {word}".strip()
+            if line and draw.textbbox((0, 0), candidate, font=name_font)[2] > max_width:
+                lines.append(line)
+                line = word
+            else:
+                line = candidate
+
+        if line:
+            lines.append(line)
+
+        return lines
+
+    pages = []
+    page, draw = create_page()
+    cursor_y = 125
+
+    for row in rows:
+        name_lines = wrap_name(draw, row["name"], 470)
+        row_height = max(125, 55 + len(name_lines) * 26 + 35)
+
+        if cursor_y + row_height > row_bottom and cursor_y > 125:
+            pages.append(page)
+            page, draw = create_page()
+            cursor_y = 125
+
+        image_box = Image.new("RGB", (96, 96), "#f1f1f1")
+        image_path = row.get("image_path")
+        image_label = "Kein Bild"
+
+        if image_path:
+            try:
+                with Image.open(image_path) as part_image:
+                    part_image = part_image.convert("RGB")
+                    part_image.thumbnail((90, 90))
+                    image_box.paste(
+                        part_image,
+                        (
+                            (96 - part_image.width) // 2,
+                            (96 - part_image.height) // 2
+                        )
+                    )
+                image_label = ""
+            except OSError:
+                image_label = "Bild fehlt"
+
+        if image_label:
+            placeholder_draw = ImageDraw.Draw(image_box)
+            placeholder_draw.text(
+                (8, 40),
+                image_label,
+                font=placeholder_font,
+                fill="#777777"
+            )
+
+        page.paste(image_box, (45, cursor_y + 10))
+        text_x = 160
+        text_y = cursor_y + 13
+
+        for line in name_lines:
+            draw.text((text_x, text_y), line, font=name_font, fill="#222222")
+            text_y += 26
+
+        draw.text(
+            (text_x, text_y + 3),
+            f"Nr. {row['part_num']}  |  Farbe: {row['color']}"
+            + ("  |  Ersatzteil" if row["is_spare"] else ""),
+            font=detail_font,
+            fill="#555555"
+        )
+
+        quantity_box = (660, cursor_y + 37, 782, cursor_y + 81)
+        draw.rounded_rectangle(quantity_box, radius=8, fill="#e8f2e8")
+        draw.text(
+            (671, cursor_y + 47),
+            f"Anzahl: {row['quantity']}",
+            font=quantity_font,
+            fill="#245b24"
+        )
+
+        cursor_y += row_height
+        draw.line(
+            (45, cursor_y, page_width - 45, cursor_y),
+            fill="#e5e5e5",
+            width=1
+        )
+        cursor_y += 8
+
+    if not rows:
+        draw.text(
+            (45, 145),
+            "Keine fehlenden Teile für dieses Set.",
+            font=detail_font,
+            fill="#555555"
+        )
+
+    pages.append(page)
+
+    for index, page in enumerate(pages, start=1):
+        ImageDraw.Draw(page).text(
+            (page_width - 100, page_height - 35),
+            f"Seite {index}/{len(pages)}",
+            font=placeholder_font,
+            fill="#777777"
+        )
+
+    pages[0].save(
+        filename,
+        format="PDF",
+        save_all=True,
+        append_images=pages[1:],
+        resolution=100
+    )
+
+
 # ============================================================
 # HAUPTPROGRAMM
 # ============================================================
@@ -549,7 +716,7 @@ class LegoManager:
 
         ttk.Button(
             filter_frame,
-            text="Fehlteile exportieren",
+            text="Fehlteile als PDF exportieren",
             command=self.export_missing
         ).pack(side="left", padx=5)
 
@@ -1313,12 +1480,15 @@ class LegoManager:
 
         filename = (
             BASE_DIR / "Missing" / 
-            f"fehlteile_{set_num.replace('/', '_')}.csv"
+            f"fehlteile_{set_num.replace('/', '_')}.pdf"
         )
 
         rows = []
 
         for part in self.current_parts:
+
+            if part["is_spare"] and not self.show_spares.get():
+                continue
 
             owned = get_owned(
                 set_num,
@@ -1333,47 +1503,48 @@ class LegoManager:
             )
 
             if missing:
+                rows.append({
+                    "part_num": part["part_num"],
+                    "name": part["name"],
+                    "color": part["color"],
+                    "quantity": missing,
+                    "is_spare": part["is_spare"],
+                    "img_url": part["img_url"]
+                })
 
-                rows.append([
-                    part["part_num"],
-                    part["name"],
-                    part["color"],
-                    part["quantity"],
-                    owned,
-                    missing,
-                    "Ja" if part["is_spare"] else "Nein",
-                    part["img_url"]
-                ])
+        set_name = f"{set_num} - {self.current_set['name']}"
 
-        with open(
-            filename,
-            "w",
-            newline="",
-            encoding="utf-8-sig"
-        ) as file:
+        def create_export():
+            try:
+                filename.parent.mkdir(exist_ok=True)
 
-            writer = csv.writer(
-                file,
-                delimiter=";"
+                for row in rows:
+                    row["image_path"] = download_image(row["img_url"])
+
+                create_missing_pdf(rows, set_name, filename)
+            except Exception as error:
+                self.root.after(
+                    0,
+                    lambda error=error: messagebox.showerror(
+                        "Export fehlgeschlagen",
+                        f"Das PDF konnte nicht erstellt werden:\n{error}"
+                    )
+                )
+                return
+
+            self.root.after(
+                0,
+                lambda: messagebox.showinfo(
+                    "Export erfolgreich",
+                    f"{len(rows)} Fehlteilpositionen als PDF exportiert:\n"
+                    f"{filename}"
+                )
             )
 
-            writer.writerow([
-                "Teilenummer",
-                "Name",
-                "Farbe",
-                "Benötigt",
-                "Vorhanden",
-                "Fehlend",
-                "Ersatzteil",
-                "Bild_URL"
-            ])
-
-            writer.writerows(rows)
-
-        messagebox.showinfo(
-            "Export erfolgreich",
-            f"{len(rows)} Fehlteilpositionen exportiert:\n{filename}"
-        )
+        threading.Thread(
+            target=create_export,
+            daemon=True
+        ).start()
 
 
 # ============================================================
