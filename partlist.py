@@ -546,7 +546,8 @@ class LegoManager:
         self.image_request = 0
 
         self.filter_var = tk.StringVar()
-        self.show_spares = tk.BooleanVar(value=True)
+        self.hide_spares = tk.BooleanVar(value=False)
+        self.only_missing = tk.BooleanVar(value=False)
 
         self.setup_style()
         self.create_interface()
@@ -703,8 +704,15 @@ class LegoManager:
 
         ttk.Checkbutton(
             filter_frame,
-            text="Ersatzteile anzeigen",
-            variable=self.show_spares,
+            text="Nur fehlende Teile",
+            variable=self.only_missing,
+            command=self.refresh_table
+        ).pack(side="left", padx=5)
+
+        ttk.Checkbutton(
+            filter_frame,
+            text="Ersatzteile ausblenden",
+            variable=self.hide_spares,
             command=self.refresh_table
         ).pack(side="left", padx=5)
 
@@ -1100,6 +1108,7 @@ class LegoManager:
         set_num = self.current_set["set_num"]
 
         query = self.filter_var.get().lower()
+        only_missing = self.only_missing.get()
 
         total_needed = 0
         total_owned = 0
@@ -1112,7 +1121,7 @@ class LegoManager:
 
             spare = part["is_spare"]
 
-            if spare and not self.show_spares.get():
+            if spare and self.hide_spares.get():
                 continue
 
             searchable = (
@@ -1138,6 +1147,9 @@ class LegoManager:
                 0,
                 needed - owned
             )
+
+            if only_missing and missing == 0:
+                continue
 
             total_needed += needed
             total_owned += min(needed, owned)
@@ -1487,7 +1499,7 @@ class LegoManager:
 
         for part in self.current_parts:
 
-            if part["is_spare"] and not self.show_spares.get():
+            if part["is_spare"] and self.hide_spares.get():
                 continue
 
             owned = get_owned(
